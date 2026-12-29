@@ -173,7 +173,16 @@ internal static class RaceFinalizationTests
         {
             await Until(() => Volatile.Read(ref storAttempts) == 1, engine, job, 5);
             await Task.Delay(750);
-            target.Reject = cmd => cmd.StartsWith("STAT ") ? "550 listing unavailable" : null;
+            // An already accepted STAT can still take its snapshot. Wait for
+            // the lister to enter the outage before removing the occupied file.
+            var outage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            target.Reject = cmd =>
+            {
+                if (!cmd.StartsWith("STAT ")) return null;
+                outage.TrySetResult();
+                return "550 listing unavailable";
+            };
+            await outage.Task.WaitAsync(TimeSpan.FromSeconds(5));
             target.Files.TryRemove("payload.r00", out _);
             await Task.Delay(750);
             check(Volatile.Read(ref storAttempts) == 1 && !engine.Job(job.Id)!.Terminal,

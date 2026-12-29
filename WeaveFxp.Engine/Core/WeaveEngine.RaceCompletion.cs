@@ -15,7 +15,7 @@ public sealed partial class WeaveEngine
         long Bytes, List<RaceSfvFile> Manifest);
 
     private sealed record CompletionSite(string Name, Site Site, string Path, List<SkiplistEntry> Skiplist,
-        Dictionary<string, RaceFile> Files, Dictionary<string, string> Manifest, bool MarkerComplete);
+        Dictionary<string, RaceFile> Files, Dictionary<string, string> Manifest);
 
     private readonly ConcurrentDictionary<string, byte> _raceRechecks = new(StringComparer.OrdinalIgnoreCase);
 
@@ -172,9 +172,7 @@ public sealed partial class WeaveEngine
                 if (!listed.Select(f => (f.Rel, f.Size)).OrderBy(f => f.Rel, StringComparer.OrdinalIgnoreCase)
                     .SequenceEqual(fresh.Select(f => (f.Rel, f.Size)).OrderBy(f => f.Rel, StringComparer.OrdinalIgnoreCase)))
                     throw new IOException("listing changed during completion verification");
-                var root = await conn.ListAsync(path, ct).ConfigureAwait(false);
-                var markerComplete = root.Any(e => CompleteMarkersFor(site).Any(m => CompletionMarkerMatches(e.Name, m)));
-                sites.Add(new(name, site, path, skip, fresh.ToDictionary(f => f.Rel, StringComparer.OrdinalIgnoreCase), manifest, markerComplete));
+                sites.Add(new(name, site, path, skip, fresh.ToDictionary(f => f.Rel, StringComparer.OrdinalIgnoreCase), manifest));
                 pool.Return(conn);
                 conn = null;
             }
@@ -207,9 +205,7 @@ public sealed partial class WeaveEngine
             var size = sources.Where(s => s.Files.ContainsKey(name)).Select(s => s.Files[name].Size).DefaultIfEmpty(0).Max();
             var saved = original.SfvFiles.FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             if (size <= 0 && saved?.Size is > 0) size = saved.Size.Value;
-            // Preserve coverage of externally supplied files with no source-size hint.
-            // This presence alone cannot complete reconciliation: stable SFVs and
-            // root completion markers on every destination are still required.
+            // Stable fresh manifests on both sides are required, not cosmetic status directories.
             if (size <= 0) size = sites.Where(s => s.Files.ContainsKey(name)).Select(s => s.Files[name].Size).DefaultIfEmpty(0).Max();
             var ok = size > 0 && targets.All(dst =>
                 SkiplistRules.Blocks(dst.Skiplist, name) ||
@@ -228,7 +224,7 @@ public sealed partial class WeaveEngine
         var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
         {
             routes = routes.Select(r => new { r.From, r.To }),
-            sites = sites.Select(s => new { s.Name, s.Path, s.MarkerComplete, config = CompletionSiteIdentity(s.Site),
+            sites = sites.Select(s => new { s.Name, s.Path, config = CompletionSiteIdentity(s.Site),
                 files = s.Files.Values.OrderBy(f => f.Rel).Select(f => new { f.Rel, f.Size }),
                 manifest = s.Manifest.OrderBy(f => f.Key) })
         }))));
@@ -237,9 +233,7 @@ public sealed partial class WeaveEngine
             throw new IOException("race policy changed during completion verification");
         if (sites.Any(s => _store.Site(s.Name) is not { } current || CompletionSiteIdentity(s.Site) != CompletionSiteIdentity(current)))
             throw new IOException("site configuration changed during completion verification");
-        // Equal sizes do not disprove a CRC failure. Late reconciliation also needs
-        // the destination's fresh root completion signal, never a nested sample marker.
-        return new(covered == known.Length && targets.All(s => s.MarkerComplete), identity, known.Length, covered, totalBytes, rows);
+        return new(covered == known.Length, identity, known.Length, covered, totalBytes, rows);
     }
 
     private static void ApplyCompletionSnapshot(Job job, CompletionSnapshot snapshot)

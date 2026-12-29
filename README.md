@@ -1,4 +1,4 @@
-# WeaveFXP v1.0.4
+# WeaveFXP
 
 WeaveFXP is a self-hosted FXP client with a dark web UI, a headless transfer
 engine and a JSON API. It is built for site-to-site racing, manual browsing and
@@ -15,11 +15,13 @@ engine runs in the same process.
 
 ## Download And Start
 
+The source is at **v1.0.5**. Download prebuilt packages from [GitHub Releases](https://github.com/Bl4DiEDiEBL4/WeaveFXP/releases/latest).
+
 Choose the release for your machine:
 
-- Windows: `WeaveFXP-v1.0.4-win-x64.zip`
-- Linux PC/server: `WeaveFXP-v1.0.4-linux-x64.zip`
-- Linux ARM64: `WeaveFXP-v1.0.4-linux-arm64.zip`
+- Windows: `WeaveFXP-v<version>-win-x64.zip`
+- Linux PC/server: `WeaveFXP-v<version>-linux-x64.zip`
+- Linux ARM64: `WeaveFXP-v<version>-linux-arm64.zip`
 
 1. Download the release for your platform.
 2. Extract the executable into its own folder, for example `D:\WeaveFXP`.
@@ -80,7 +82,7 @@ maintenance.
   job/history. Successful races and cancelled jobs are not automatically retried.
   JSON settings: `incomplete_race_retries` (0–20) and
   `incomplete_race_retry_delay_seconds` (1–3600).
-- SFV-based completion checks, with configurable marker fallback per site.
+- Race completion uses SFV entries, ZIP counts from file_id.diz or stable listings. Status folders are ignored.
 - Read-only late-completion verification after destination occupancy, plus a
   separate **Recheck** action for failed races. The completion recheck window
   defaults to 300 seconds; `race_completion_recheck_seconds` accepts 0-3600,
@@ -137,13 +139,16 @@ The publish scripts create:
 Release\win-x64\WeaveFXP.exe
 Release\linux-x64\WeaveFXP
 Release\linux-arm64\WeaveFXP
-Release\zips\WeaveFXP-v1.0.4-win-x64.zip
-Release\zips\WeaveFXP-v1.0.4-linux-x64.zip
-Release\zips\WeaveFXP-v1.0.4-linux-arm64.zip
+Release\zips\WeaveFXP-v1.0.5-win-x64.zip
+Release\zips\WeaveFXP-v1.0.5-linux-x64.zip
+Release\zips\WeaveFXP-v1.0.5-linux-arm64.zip
 ```
 
 Ship the zip for the target platform. Runtime `data` is not included in release
 zips and is created on first start.
+
+The version is set in `Directory.Build.props` for both the engine and web app.
+See [version history](docs/versioning.md) for the existing releases and numbering.
 
 ## Data Folder
 
@@ -160,6 +165,14 @@ set WEAVEFXP_STATE=D:\WeaveFXP\data\state.json
 ```
 
 ## Changelog
+
+### v1.0.5 - 2026-12-29
+
+- Use ZIP counts from file_id.diz to wait for all expected parts, even when the DIZ itself is skipped.
+- Keep missing ZIP parts in the race inventory so disappearing files cannot cause premature completion.
+- Recheck completed SFV releases without requiring a server completion folder; status folders no longer decide race completion.
+- Show race file counts on the first line and transferred data and speed on the second line.
+- Made the Race Actions dialog more compact, with aligned site controls and no horizontal scrolling.
 
 ### v1.0.4 - 2026-11-17
 
@@ -202,7 +215,7 @@ set WEAVEFXP_STATE=D:\WeaveFXP\data\state.json
 
 See the [full v1.0.2 release notes](docs/releases/v1.0.2.md) for new features and fixes.
 
-### v1.0.1
+### v1.0.1 - 2026-08-24
 
 - Reworked racing around warm shared FTP pools, parallel discovery and lower-overhead live updates.
 - Added SFV coverage, actual raced-file counts and complete per-file race diagnostics.
@@ -214,7 +227,7 @@ See the [full v1.0.2 release notes](docs/releases/v1.0.2.md) for new features an
 - Preserved retry progress and isolated retry generations from cancelled older workers.
 - Hardened state migration, active-job history cleanup and remote preview memory limits.
 
-### v1.0.0
+### v1.0.0 - 2026-08-20
 
 - Initial C#/.NET 8 Blazor Server release.
 - Added single-exe publishing for Windows, Linux x64 and Linux ARM64.

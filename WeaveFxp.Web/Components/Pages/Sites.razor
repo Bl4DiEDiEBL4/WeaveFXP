@@ -305,7 +305,7 @@
                                     Add marker
                                 </button>
                             </PanelHeader>
-                            <p class="hint">SFV is checked automatically when it is readable. These markers are still needed as the site-specific fallback/stop signal for releases without a usable SFV, server-made COMPLETE folders and custom status folders. Plain markers match as words; use * and ? for custom patterns.</p>
+                            <p class="hint">These patterns only exclude status folders from scans. They never signal completion. Races use SFV entries, ZIP counts from file_id.diz or stable file listings. Plain patterns match words; * and ? are wildcards.</p>
                             <div class="list-grid list-head">
                                 <span>Marker</span>
                                 <span></span>

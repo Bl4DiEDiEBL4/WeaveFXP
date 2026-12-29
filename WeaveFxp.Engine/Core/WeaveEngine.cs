@@ -199,7 +199,7 @@ public sealed partial class WeaveEngine
             var version = Assembly.GetExecutingAssembly()
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
                 ?? Assembly.GetExecutingAssembly().GetName().Version?.ToString(3)
-                ?? "1.0.4";
+                ?? "unknown";
             var metadata = version.IndexOf('+');
             return metadata < 0 ? version : version[..metadata];
         }
@@ -942,7 +942,6 @@ public sealed partial class WeaveEngine
         foreach (var e in entries)
             if (e.Type is not ("dir" or "link") && e.Size > 0 && !FxpTransfer.IsIncompleteMarker(e.Name))
                 seen.Add(e.Name);
-        var markers = CompleteMarkersFor(site);
 
         var check = new ReleaseCheck
         {
@@ -958,14 +957,6 @@ public sealed partial class WeaveEngine
         foreach (var entry in entries)
         {
             var lower = entry.Name.ToLowerInvariant();
-            foreach (var marker in markers)
-            {
-                if (CompletionMarkerMatches(entry.Name, marker))
-                {
-                    check.Markers.Add(entry.Name);
-                    break;
-                }
-            }
             if (lower.EndsWith(".sfv") && entry.Type != "dir")
             {
                 sfvVisible = true;
@@ -1007,23 +998,21 @@ public sealed partial class WeaveEngine
                 if (check.Description.Length == 0) check.Description = "some files listed in SFV are missing";
             }
         }
-        else if (check.Markers.Count > 0)
+        else if (persist && !sfvVisible && entries.FirstOrDefault(e => e.Name.Equals("file_id.diz", StringComparison.OrdinalIgnoreCase)
+                     && e.Type is not ("dir" or "link") && e.Size is > 0 and <= 65536) is { } diz)
         {
-            if (sfvVisible)
+            var raw = await client.RetrieveTextAsync(FtpClient.JoinRemote(path, diz.Name), 65536, ct).ConfigureAwait(false);
+            var expected = DizTotal(raw);
+            var count = entries.Count(e => RootZip(e.Name) && seen.Contains(e.Name) && e.Size > 1);
+            if (expected > 0)
             {
-                check.State = ReleaseState.Unknown;
-                if (check.Description.Length == 0) check.Description = "completion marker visible but SFV is not readable yet";
+                check.State = count == expected ? ReleaseState.Complete : ReleaseState.Incomplete;
+                check.Description = $"{count}/{expected} ZIP files listed (file_id.diz)";
             }
-            else
-            {
-                check.State = ReleaseState.Complete;
-                check.Description = "completion marker visible";
-            }
+            else check.Description = "no usable disk count in file_id.diz";
         }
-        else
-        {
-            check.Description = "no completion marker or readable SFV found";
-        }
+        else if (check.Description.Length == 0)
+            check.Description = "no readable SFV or file_id.diz found";
 
         if (persist)
         {
@@ -1234,7 +1223,7 @@ public sealed partial class WeaveEngine
             var stopRace = await ScheduleTransfer(job.Id, job.Request, run, raceBatch, batchToken: raceStop.Token).ConfigureAwait(false);
             if (stopRace && !raceStop.IsCancellationRequested)
             {
-                Log("transfer", job.BatchId, "info", "race batch stopped after completion marker");
+                Log("transfer", job.BatchId, "info", "race batch stopped after verified completion");
                 raceStop.Cancel();
             }
         });
@@ -1289,7 +1278,7 @@ public sealed partial class WeaveEngine
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            CancelJobInternal(id, "race batch stopped after completion marker", run);
+            CancelJobInternal(id, "race batch stopped after verified completion", run);
             UnregisterJobToken(id, run);
             return false;
         }
@@ -1315,6 +1304,7 @@ public sealed partial class WeaveEngine
     {
         var settings = _store.Settings();
         var retries = settings.IncompleteRaceRetries;
+        await using var zip = new ZipRace();
         for (var pass = 0; ; pass++)
         {
             ct.ThrowIfCancellationRequested();
@@ -1332,12 +1322,12 @@ public sealed partial class WeaveEngine
             {
                 // Two-site meshes remain bidirectional and use the shared scoreboard.
                 if (req.MeshSites.Count > 1)
-                    result = await RunMeshRaceLoopAsync(id, req, passStop.Token, StorageFailed).ConfigureAwait(false);
+                    result = await RunMeshRaceLoopAsync(id, req, passStop.Token, zip, StorageFailed).ConfigureAwait(false);
                 else
                 {
                     var src = _store.Site(req.FromSite) ?? throw new IOException($"from_site \"{req.FromSite}\": not found");
                     var dst = _store.Site(req.ToSite) ?? throw new IOException($"to_site \"{req.ToSite}\": not found");
-                    result = await RunRaceLoopAsync(id, req, src, dst, passStop.Token, StorageFailed, retry: pass > 0).ConfigureAwait(false);
+                    result = await RunRaceLoopAsync(id, req, src, dst, passStop.Token, zip, StorageFailed, retry: pass > 0).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (storageError is not null && !ct.IsCancellationRequested)
@@ -1405,7 +1395,6 @@ public sealed partial class WeaveEngine
         public SemaphoreSlim DirSem { get; } = new(1, 1);
         public bool Listed { get; set; }
         public long ListVersion { get; set; } = -1;
-        public bool CompletionSeen { get; set; }
         public bool RootMissing { get; set; }
         public bool ListingFailed { get; set; }
     }
@@ -1493,7 +1482,7 @@ public sealed partial class WeaveEngine
 
     private sealed class Attempt { public int Count; public long LastFailMs; }
 
-    private async Task<RaceLoopResult> RunMeshRaceLoopAsync(string id, TransferRequest req, CancellationToken ct, Action<Exception> storageFailed)
+    private async Task<RaceLoopResult> RunMeshRaceLoopAsync(string id, TransferRequest req, CancellationToken ct, ZipRace zip, Action<Exception> storageFailed)
     {
         var settings = _store.Settings();
         var pollMs = settings.RacePollIntervalMs;
@@ -1969,13 +1958,13 @@ public sealed partial class WeaveEngine
                         long listingVersion;
                         lock (sync) listingVersion = evidenceVersion;
                         var listTimer = System.Diagnostics.Stopwatch.StartNew();
-                        var sawCompletion = false;
+                        RaceFile? diz = null;
                         bool includeNested;
                         lock (sync) includeNested = DateTime.UtcNow >= nextNestedList ||
                             (inFlight.Count == 0 && nestedListVersion != evidenceVersion);
                         var files = await ListSourceFilesAsync(conn, ctx.Path, ctx.Skiplist, ct,
                             recursive: includeNested, completeMarkers: CompleteMarkersFor(ctx.Site),
-                            onCompletionMarker: _ => sawCompletion = true, throwOnAnyFailure: true).ConfigureAwait(false);
+                            onDiz: file => diz = file, throwOnAnyFailure: true).ConfigureAwait(false);
                         if (includeNested)
                         {
                             nestedFiles.Clear();
@@ -1993,7 +1982,7 @@ public sealed partial class WeaveEngine
                             ctx.Listed = true;
                             ctx.RootMissing = false;
                             ctx.ListingFailed = false;
-                            ctx.CompletionSeen = sawCompletion;
+                            if (ctx.Site.AllowDownload) zip.Queue(ctx.Pool, ctx.Name, diz, stopWorkers.Token);
                             var present = files.Select(f => f.Rel).ToHashSet(StringComparer.OrdinalIgnoreCase);
                             foreach (var rel in ctx.Files.Keys.ToList())
                             {
@@ -2007,6 +1996,7 @@ public sealed partial class WeaveEngine
                             {
                                 var f = ReconcileFollowedSourceListing(followedSourceHints, ctx.Name + "|" + listedFile.Rel, listedFile);
                                 if (inFlight.Contains(f.Rel + "|" + ctx.Name)) continue;
+                                zip.See(f.Rel);
                                 // A transfer finishing while LIST was in progress wins
                                 // over that older snapshot until the next listing.
                                 if (listingVersion != evidenceVersion && ctx.Confirmed.Contains(f.Rel)) continue;
@@ -2056,9 +2046,7 @@ public sealed partial class WeaveEngine
                             if (added > 0) evidenceVersion++;
                             ctx.ListVersion = inFlight.Count == 0 && listingVersion == evidenceVersion &&
                                 nestedListVersion == listingVersion ? listingVersion : -1;
-                            // Register the parse task before exposing this listing to the
-                            // coordinator. Otherwise a completion marker can end the race
-                            // in the tiny window between listing the SFV and parsing it.
+                            // Register reads before making this listing eligible for completion.
                             foreach (var sfv in files.Where(f => f.Name.EndsWith(".sfv", StringComparison.OrdinalIgnoreCase)))
                                 QueueSfvRead(ctx, sfv);
                         }
@@ -2122,7 +2110,7 @@ public sealed partial class WeaveEngine
                     poll++;
                     int knownFiles, coveredFiles, inFlightCount, expectedFiles;
                     long knownBytes;
-                    bool allListed, completionMarkerSeen, completionMarkerCanComplete, sfvComplete, sfvReadPending, workOutstanding;
+                    bool allListed, zipComplete, sfvComplete, sfvReadPending, workOutstanding;
                     bool quietComplete, occupancyGrowing, onlyOccupied;
                     long version;
                     string? waitingDetail = null;
@@ -2136,7 +2124,7 @@ public sealed partial class WeaveEngine
                         foreach (var rel in expectedFromSfv)
                             if (!known.Any(f => f.Rel.Equals(rel, StringComparison.OrdinalIgnoreCase)))
                                 known.Add((rel, 0));
-                        knownFiles = known.Count;
+                        knownFiles = known.Count + (expectedFromSfv.Count == 0 ? zip.Missing(known) : 0);
                         knownBytes = known.Sum(f => Math.Max(0, f.Size));
                         coveredFiles = known.Count(CoveredForReachableMesh);
                         inFlightCount = inFlight.Count;
@@ -2144,16 +2132,16 @@ public sealed partial class WeaveEngine
                         version = evidenceVersion;
                         allListed = contexts.Where(c => !IsRemovedFromRace(id, c.Name))
                             .All(c => c.Listed && !c.ListingFailed && c.ListVersion == version);
-                        completionMarkerSeen = contexts.Any(c => c.CompletionSeen);
                         var sfvVisibleInMesh = known.Any(f => f.Rel.EndsWith(".sfv", StringComparison.OrdinalIgnoreCase) && f.Size > 0);
-                        completionMarkerCanComplete = completionMarkerSeen && !sfvVisibleInMesh;
+                        var zipReady = zip.Ready(known);
+                        zipComplete = !sfvVisibleInMesh && expectedFiles == 0 && zipReady && zip.Expected > 0;
                         sfvReadPending = !sfvReads.IsEmpty || known.Any(f => f.Rel.EndsWith(".sfv", StringComparison.OrdinalIgnoreCase) &&
                             (!parsedSfvSizes.TryGetValue(f.Rel, out var parsedSize) || parsedSize != f.Size));
                         workOutstanding = HasMeshWorkOutstanding(known);
                         sfvComplete = expectedFiles > 0 && expectedFromSfv.All(rel =>
                             CoveredForReachableMesh((rel, knownSizes.TryGetValue(rel, out var size) ? size : 0)));
                         quietComplete = quietCompletion.Observe(!IsJobPaused(id) && allListed && !sfvReadPending &&
-                            !sfvVisibleInMesh && expectedFiles == 0 && inFlightCount == 0 && knownFiles > 0 &&
+                            zipReady && !sfvVisibleInMesh && expectedFiles == 0 && inFlightCount == 0 && knownFiles > 0 &&
                             coveredFiles == knownFiles, version, DateTime.UtcNow);
                         occupancyGrowing = contexts.Any(c => c.PendingDupes.Values.Any(p => p.IsWaitingForProgress(DateTime.UtcNow)));
                         var uncovered = known.Where(f => !CoveredForReachableMesh(f)).ToList();
@@ -2189,12 +2177,12 @@ public sealed partial class WeaveEngine
                     if (waitingDetail is not null)
                         LogJobLive(id, "info", "mesh waiting (up to 8 files/sites): " + waitingDetail);
                     if (allListed && !sfvReadPending && inFlightCount == 0 && knownFiles > 0 && coveredFiles == knownFiles &&
-                        !IsJobPaused(id) && (sfvComplete || completionMarkerCanComplete || quietComplete))
+                        !IsJobPaused(id) && (sfvComplete || zipComplete || quietComplete))
                     {
                         var reason = sfvComplete
                             ? $"all {expectedFiles} SFV file(s) are covered on every site"
                             : quietComplete ? "unchanged fresh listings cover every file after the quiet completion window"
-                            : "completion marker seen and all listed files are covered on every site";
+                            : $"all {zip.Expected} ZIP files from file_id.diz are covered";
                         LogJob(id, "info", $"mesh race complete: {reason}");
                         Volatile.Write(ref raceDone, 1);
                         stopWorkers.Cancel();
@@ -2547,7 +2535,7 @@ public sealed partial class WeaveEngine
 
     private async Task<RaceLoopResult> RunRaceLoopAsync(
         string id, TransferRequest req, Site srcSite, Site dstSite, CancellationToken ct,
-        Action<Exception> storageFailed, bool retry = false)
+        ZipRace zip, Action<Exception> storageFailed, bool retry = false)
     {
         EnsureTransferAllowed(req);
         var settings = _store.Settings();
@@ -2680,8 +2668,6 @@ public sealed partial class WeaveEngine
             var sfvReads = new ConcurrentDictionary<string, Task>(StringComparer.OrdinalIgnoreCase);
             var completeMarkers = CompleteMarkersFor(dstSite);
             var sourceCompleteMarkers = CompleteMarkersFor(srcSite);
-            var destinationComplete = 0;
-            var completionDescription = "";
             var incompleteReason = "race stopped idle before completion";
 
             bool StopForBlockedRoute()
@@ -3011,8 +2997,9 @@ public sealed partial class WeaveEngine
                         description = "fresh destination listing confirms all SFV files and source sizes";
                         return true;
                     }
-                    if (destinationComplete == 0 && !quietComplete) return false;
-                    description = quietComplete ? "unchanged fresh listings cover every file after the quiet completion window" : completionDescription;
+                    if (!zip.Ready(known) || (zip.Expected == 0 && !quietComplete)) return false;
+                    description = zip.Expected > 0 ? $"all {zip.Expected} ZIP files from file_id.diz are covered"
+                        : "unchanged fresh listings cover every file after the quiet completion window";
                     return true;
                 }
             }
@@ -3042,7 +3029,7 @@ public sealed partial class WeaveEngine
                     if (unreadableSfv > 0)
                         return $"race stopped idle: {unreadableSfv} SFV file(s) remained incomplete or unreadable on source";
 
-                    return "race stopped idle: no readable SFV or completion marker appeared";
+                    return "race stopped idle: insufficient fresh file coverage";
                 }
             }
 
@@ -3110,6 +3097,7 @@ public sealed partial class WeaveEngine
                         long listingVersion = -1;
                         var listingSucceeded = false;
                         FtpClient? lister = null;
+                        RaceFile? diz = null;
                         try
                         {
                             lister = await srcPool.BorrowAsync(ct).ConfigureAwait(false);
@@ -3126,7 +3114,7 @@ public sealed partial class WeaveEngine
                                     (inFlight.Count == 0 && nestedSourceListVersion != evidenceVersion);
                             }
                             files = await ListSourceFilesAsync(lister, req.SourcePath, skiplist, ct,
-                                recursive: includeNested, completeMarkers: sourceCompleteMarkers, throwOnAnyFailure: true).ConfigureAwait(false);
+                                recursive: includeNested, completeMarkers: sourceCompleteMarkers, onDiz: file => diz = file, throwOnAnyFailure: true).ConfigureAwait(false);
                             listingSucceeded = true;
                             if (includeNested)
                             {
@@ -3160,12 +3148,16 @@ public sealed partial class WeaveEngine
                         var listedBytes = files.Where(file => file.Size > 0).Sum(file => file.Size);
                         lock (sync)
                         {
+                            if (listingSucceeded) zip.Queue(srcPool, req.FromSite, diz, stopWorkers.Token);
                             if (listingSucceeded && listingVersion == evidenceVersion && nestedSourceListVersion == listingVersion)
                             {
                                 var present = files.Select(f => f.Rel).ToHashSet(StringComparer.OrdinalIgnoreCase);
                                 foreach (var rel in sourceSizes.Keys.Where(rel => !present.Contains(rel) && !inFlight.Contains(rel)).ToList())
                                 {
                                     sourceSizes.TryRemove(rel, out _);
+                                    lock (attemptsLock) attempts.Remove(rel);
+                                    notBefore.TryRemove(rel, out _);
+                                    uploadBusyRetries.TryRemove(rel, out _);
                                     known.Remove(rel);
                                     pending.RemoveAll(f => f.Rel.Equals(rel, StringComparison.OrdinalIgnoreCase));
                                     evidenceVersion++;
@@ -3174,6 +3166,7 @@ public sealed partial class WeaveEngine
                             foreach (var listedFile in files)
                             {
                                 var f = ReconcileFollowedSourceListing(followedSourceHints, listedFile.Rel, listedFile);
+                                zip.See(f.Rel);
                                 var changed = sourceSizes.TryGetValue(f.Rel, out var oldSize) && oldSize != f.Size;
                                 if (!sourceSizes.ContainsKey(f.Rel) || changed) evidenceVersion++;
                                 sourceSizes[f.Rel] = f.Size;
@@ -3252,7 +3245,7 @@ public sealed partial class WeaveEngine
                         {
                             expectedCount = expectedFromSfv.Count;
                             var current = CurrentCoverage();
-                            currentCount = current.Count;
+                            currentCount = current.Count + (expectedCount == 0 ? zip.Missing(current) : 0);
                             currentBytes = current.Sum(f => Math.Max(0, f.Size));
                             coveredCount = current.Count(f => DestinationCovered(f.Rel, f.Size));
                             version = evidenceVersion;
@@ -3282,10 +3275,7 @@ public sealed partial class WeaveEngine
                             idleCycles++;
                             if (idleVersion != version) { idleSince = null; idleVersion = version; }
                             idleSince ??= DateTime.UtcNow;
-                            // Completion probe over a BORROWED pooled connection (no
-                            // dial+TLS+login per probe). SFV contents are the primary
-                            // signal; complete markers remain the fallback for dirs
-                            // without an SFV (zips, mp3 subdirs, ...).
+                            // Prefer manifests; otherwise require stable fresh listings.
                             var complete = SnapshotShowsComplete(out var localDescription);
                             if (complete)
                                 LogJob(id, "info", $"race complete ({localDescription})");
@@ -3680,11 +3670,10 @@ public sealed partial class WeaveEngine
                         {
                             long listingVersion;
                             lock (sync) listingVersion = evidenceVersion;
-                            string? markerSeen = null;
                             var listingStarted = DateTime.UtcNow;
                             var timer = System.Diagnostics.Stopwatch.StartNew();
                             var have = await ListSourceFilesAsync(conn, req.DestPath, skiplist, ct,
-                                completeMarkers: completeMarkers, onCompletionMarker: name => markerSeen = name,
+                                completeMarkers: completeMarkers,
                                 throwOnAnyFailure: true).ConfigureAwait(false);
                             Volatile.Write(ref lastDestListMs, (int)Math.Min(int.MaxValue, timer.ElapsedMilliseconds));
                             dstPool.Return(conn);
@@ -3732,8 +3721,6 @@ public sealed partial class WeaveEngine
                                         evidenceVersion++;
                                     }
                                     pending.RemoveAll(p => transferred.ContainsKey(p.Rel));
-                                    destinationComplete = markerSeen is null ? 0 : 1;
-                                    completionDescription = $"completion marker {markerSeen} visible";
                                     destinationListVersion = inFlight.Count == 0 ? listingVersion : -1;
                                 }
                             }
@@ -4406,7 +4393,7 @@ public sealed partial class WeaveEngine
     // directories/links traversal control, skiplist matches and -missing markers.
     private async Task<List<RaceFile>> ListSourceFilesAsync(
         FtpClient src, string root, List<SkiplistEntry> skiplist, CancellationToken ct, bool recursive = true,
-        IReadOnlyList<string>? completeMarkers = null, Action<string>? onCompletionMarker = null,
+        IReadOnlyList<string>? completeMarkers = null, Action<RaceFile>? onDiz = null,
         bool throwOnRootFailure = false, bool throwOnAnyFailure = false)
     {
         var result = new List<RaceFile>();
@@ -4431,13 +4418,11 @@ public sealed partial class WeaveEngine
             foreach (var e in entries)
             {
                 if (e.Name is "." or "..") continue;
-                var isCompletionMarker = completeMarkers is not null && completeMarkers.Any(marker => CompletionMarkerMatches(e.Name, marker));
-                if (isCompletionMarker) onCompletionMarker?.Invoke(e.Name);
                 var childAbs = FtpClient.JoinRemote(absDir, e.Name);
                 var childRel = relDir.Length == 0 ? e.Name : relDir + "/" + e.Name;
                 if (e.Type is "dir" or "link")
                 {
-                    if (isCompletionMarker || IsVirtualDir(e.Name)) continue; // status tags are not traversable directories
+                    if (IsVirtualDir(e.Name) || (completeMarkers?.Any(m => CompletionMarkerMatches(e.Name, m)) ?? false)) continue; // status tags are not traversable directories
                     if (SkiplistMatches(childAbs, e.Name, skiplist, isDir: true)) continue;
                     if (!recursive && depth == 0) continue;
                     await WalkAsync(client, childAbs, childRel, depth + 1).ConfigureAwait(false);
@@ -4449,6 +4434,8 @@ public sealed partial class WeaveEngine
                     // soon as the source listing reports a positive size.
                     if (e.Size <= 0) continue;
                     if (FxpTransfer.IsIncompleteMarker(e.Name)) continue;
+                    if (depth == 0 && e.Name.Equals("file_id.diz", StringComparison.OrdinalIgnoreCase))
+                        onDiz?.Invoke(new RaceFile(childAbs, childRel, e.Name, relDir, e.Size));
                     if (SkiplistMatches(childAbs, e.Name, skiplist, isDir: false)) continue;
                     result.Add(new RaceFile(childAbs, childRel, e.Name, relDir, e.Size));
                 }
@@ -6092,7 +6079,7 @@ public sealed partial class WeaveEngine
             catch (OperationCanceledException)
             {
                 if (batchToken.IsCancellationRequested)
-                    CancelJobInternal(id, "race batch stopped after completion marker", run);
+                    CancelJobInternal(id, "race batch stopped after verified completion", run);
                 CleanupCancelledJobRun(id, run);
                 return false;
             }

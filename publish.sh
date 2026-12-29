@@ -15,11 +15,11 @@ for RID in "${RIDS[@]}"; do
 done
 command -v dotnet >/dev/null || { echo "dotnet SDK is required" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is required for versioning and release packages" >&2; exit 1; }
-VERSION="$(python3 - "$PROJ" <<'PY'
-import sys, xml.etree.ElementTree as ET
+VERSION="$(python3 - "$ROOT/Directory.Build.props" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
 version = ET.parse(sys.argv[1]).getroot().findtext("./PropertyGroup/Version")
-if not version or any(c not in "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-+" for c in version):
-    raise SystemExit("Invalid project version")
+if not version or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", version):
+    raise SystemExit("Invalid version in Directory.Build.props")
 print(version)
 PY
 )"

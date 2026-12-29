@@ -11,9 +11,18 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     for (const [width, height] of [[1920, 1080], [1536, 864], [1366, 768], [390, 844]]) {
       await page.setViewportSize({ width, height });
       await page.goto(process.env.RACE_FILES_URL || 'http://127.0.0.1:18791/races');
-      await page.locator('.race-row').click();
+      // On narrow screens the row center can land in the actions cell after
+      // horizontal scrolling. That cell intentionally stops click propagation.
+      const release = page.locator('.race-row .race-name');
       const table = page.locator('.race-unified-files');
-      await table.waitFor();
+      // The server-rendered row can appear before Blazor accepts clicks.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await release.click();
+        try {
+          await table.waitFor({ timeout: 3000 });
+          break;
+        } catch (error) { if (attempt === 2) throw error; }
+      }
       assert(await page.locator('.race-row .col-actions').evaluateAll(cells => cells.every(cell => {
         const rect = cell.getBoundingClientRect();
         return [...cell.querySelectorAll('button')].every(button => {
@@ -63,9 +72,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         assert(await active.evaluate(el => [...el.querySelectorAll('td:not(.file-name)')].every(td => td.scrollWidth <= td.clientWidth + 1)), 'live values fit their columns');
       }
       await page.screenshot({ path: path.join(process.env.RACE_FILES_OUTPUT || '.', `race-files-${width}.png`) });
-      await page.locator('.race-row').click();
+      await release.click();
       await table.waitFor({ state: 'hidden' });
-      await page.locator('.race-row').click();
+      await release.click();
       await table.waitFor({ state: 'visible' });
       assert.equal(await page.locator('.race-unified-files tbody > tr').count(), 623, 'reopening preserves the same full list');
       await page.goto(new URL('/settings', page.url()).href);

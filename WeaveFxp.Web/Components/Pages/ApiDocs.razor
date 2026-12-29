@@ -104,7 +104,7 @@
                 "GET /api/prepared-spreads\nPOST /api/prepared-spreads/PREPARED_ID/start\nDELETE /api/prepared-spreads/PREPARED_ID"),
             new ApiExample("Brief jobs", "Read counters without per-file history. The normal job and detail endpoints keep the full history.", "GET",
                 "GET /api/jobs?summary=true"),
-            new ApiExample("Recheck completion", "Read-only FTP verification of a failed race. Fresh SFVs, matching file sizes and destination completion markers must remain stable. No uploads are retried; 409 means completion was not confirmed.", "POST",
+            new ApiExample("Recheck completion", "Read-only FTP verification of a failed race. Fresh SFVs and matching file sizes must remain stable. No uploads are retried; 409 means completion was not confirmed.", "POST",
                 "POST /api/jobs/JOB_ID/recheck"),
         }),
         new ApiGroup("Queue", new[]

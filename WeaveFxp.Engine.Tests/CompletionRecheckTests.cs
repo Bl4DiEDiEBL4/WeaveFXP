@@ -106,9 +106,10 @@ internal static class CompletionRecheckTests
         }
         var result = await engine.RecheckRaceAsync("failed");
         var job = engine.Job("failed");
-        check(result == (scenario == "complete"), $"fresh stable SFV completion only: {scenario} (mesh={mesh})");
+        var shouldComplete = scenario is "complete" or "no-marker" or "nested-marker";
+        check(result == shouldComplete, $"fresh stable SFV completion only: {scenario} (mesh={mesh})");
         check(writes.IsEmpty, $"completion recheck never writes or starts FXP: {scenario} (mesh={mesh})");
-        if (scenario == "complete")
+        if (shouldComplete)
         {
             check(job!.State == JobState.Succeeded && job.Error == "" && job.FilesCovered == 2 && job.FilesTotal == 2 &&
                 job.SfvFiles.Single().Status == "covered", $"failed race and stale manifest recover from new coverage (mesh={mesh})");

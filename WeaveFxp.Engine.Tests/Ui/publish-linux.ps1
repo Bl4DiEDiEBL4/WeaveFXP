@@ -25,7 +25,8 @@ try {
         New-Item -ItemType Directory -Path (Join-Path $fixture $dir) -Force | Out-Null
     }
     Copy-Item -LiteralPath (Join-Path $repo 'publish.sh') -Destination $fixture
-    [IO.File]::WriteAllText((Join-Path $fixture 'WeaveFxp.Web/WeaveFxp.Web.csproj'), '<Project><PropertyGroup><Version>9.8.7</Version></PropertyGroup></Project>')
+    [IO.File]::WriteAllText((Join-Path $fixture 'WeaveFxp.Web/WeaveFxp.Web.csproj'), '<Project />')
+    [IO.File]::WriteAllText((Join-Path $fixture 'Directory.Build.props'), '<Project><PropertyGroup><Version>9.8.7-preview.2</Version></PropertyGroup></Project>')
     foreach ($rid in @('linux-x64','linux-arm64','win-x64')) {
         [IO.File]::WriteAllText((Join-Path $fixture "Release/$rid/data/keep.json"), 'preserve me')
     }
@@ -56,7 +57,7 @@ echo "new $rid" > "$stage/$name"
         Check ((Publish @('linux-x64','linux-arm64','win-x64')) -eq 0) 'Linux script publishes all requested runtimes'
         foreach ($rid in @('linux-x64','linux-arm64','win-x64')) {
             Check ((Get-Content -LiteralPath (Join-Path $fixture "Release/$rid/data/keep.json") -Raw) -eq 'preserve me') "$rid data stays in place"
-            $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $fixture "Release/zips/WeaveFXP-v9.8.7-$rid.zip"))
+            $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $fixture "Release/zips/WeaveFXP-v9.8.7-preview.2-$rid.zip"))
             try { Check ($zip.Entries.Count -eq 1 -and $zip.Entries.FullName -match '^WeaveFXP(?:\.exe)?$') "$rid archive contains only its binary" }
             finally { $zip.Dispose() }
         }
@@ -66,6 +67,10 @@ echo "new $rid" > "$stage/$name"
             Check ((Publish @('linux-x64','linux-arm64')) -ne 0 -and (Snapshot) -eq $before) "$mode failure keeps existing builds, packages and data"
         }
         $env:WEAVE_LINUX_PUBLISH_FAIL = ''
+        [IO.File]::WriteAllText((Join-Path $fixture 'Directory.Build.props'), '<Project><PropertyGroup><Version>../escape</Version></PropertyGroup></Project>')
+        $before = Snapshot
+        Check ((Publish @('linux-x64')) -ne 0 -and (Snapshot) -eq $before) 'invalid version is rejected without changing release files'
+        [IO.File]::WriteAllText((Join-Path $fixture 'Directory.Build.props'), '<Project><PropertyGroup><Version>9.8.7-preview.2</Version></PropertyGroup></Project>')
         $before = Snapshot
         Check ((Publish @('../escape')) -ne 0 -and (Snapshot) -eq $before) 'invalid runtime is rejected before any mutation'
     } finally { $env:PATH = $oldPath; Remove-Item Env:WEAVE_LINUX_PUBLISH_FAIL -ErrorAction SilentlyContinue }

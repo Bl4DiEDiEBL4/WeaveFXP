@@ -6,6 +6,10 @@ internal static class RaceRepairTests
 {
     public static async Task Run(Action<bool, string> check)
     {
+        check(WeaveEngine.DizTotal("[DiSK:03/08]") == 8 && WeaveEngine.DizTotal("<ox/o9>") == 9 &&
+              WeaveEngine.DizTotal("( 1 / 12 )") == 12 && WeaveEngine.DizTotal("[01/15]") == 15 &&
+              WeaveEngine.DizTotal("12/2026") == 0 && WeaveEngine.DizTotal("[12/02]") == 0,
+            "DIZ disk counters are parsed without guessing from dates or invalid counts");
         foreach (var precheck in new[] { false, true })
         {
             await Repair(check, precheck, mesh: false, delete: true, grow: true);
@@ -24,6 +28,8 @@ internal static class RaceRepairTests
             await StaleListing(check, mesh);
             await DelayedRepair(check, mesh);
             await StatusDirectory(check, mesh);
+            await ZipReappearance(check, mesh, withDiz: true);
+            await ZipReappearance(check, mesh, withDiz: false);
             await Repair(check, false, mesh, delete: true, grow: false, shrink: true);
             await Repair(check, false, mesh, delete: false, grow: false, shrink: true);
         }
@@ -91,7 +97,7 @@ internal static class RaceRepairTests
         }
     }
 
-    private static (WeaveEngine Engine, Job Job) Start(TransferServer source, TransferServer destination, bool mesh)
+    private static (WeaveEngine Engine, Job Job) Start(TransferServer source, TransferServer destination, bool mesh, bool skipDiz = false)
     {
         var path = Path.Combine(Path.GetTempPath(), "weave-race-verification-" + Guid.NewGuid().ToString("N"), "state.json");
         var engine = new WeaveEngine(path);
@@ -99,6 +105,7 @@ internal static class RaceRepairTests
         settings.RacePollIntervalMs = 25;
         settings.RaceMaxIdleCycles = 600;
         settings.GlobalSkiplist.Clear();
+        if (skipDiz) settings.GlobalSkiplist.Add(SkiplistEntry.DenyPattern("file_id.diz"));
         engine.UpdateSettings(settings);
         engine.AddSite(source.Site("source", true, false));
         engine.AddSite(destination.Site("destination", false, true));
@@ -151,6 +158,50 @@ internal static class RaceRepairTests
             await Until(() => engine.Job(job.Id)!.Terminal, engine, job.Id);
         }
     }
+    private static async Task ZipReappearance(Action<bool, string> check, bool mesh, bool withDiz)
+    {
+        await using var source = new TransferServer();
+        await using var destination = new TransferServer();
+        if (withDiz) source.Files["file_id.diz"] = Encoding.ASCII.GetBytes("[DiSK:01/03]");
+        source.Files["part1.zip"] = new byte[64];
+        source.Files["part2.zip"] = new byte[32];
+        foreach (var server in new[] { source, destination })
+            server.Listing = _ => new List<RemoteEntry> { new() { Name = "[88% COMPLETE]", Type = "dir" } }
+                .Concat(server.Files.Select(f => new RemoteEntry { Name = f.Key, Type = "file", Size = f.Value.Length })).ToList();
+        var failed = 0;
+        source.Reject = cmd =>
+        {
+            if (!cmd.StartsWith("RETR ") || !cmd.EndsWith("part2.zip") || Interlocked.Exchange(ref failed, 1) != 0) return null;
+            source.Files.TryRemove("part2.zip", out _);
+            return "550 file not found";
+        };
+        var (engine, job) = Start(source, destination, mesh, skipDiz: true);
+        try
+        {
+            await Until(() => failed == 1 && destination.Files.ContainsKey("part1.zip"), engine, job.Id);
+            await Task.Delay(5500);
+            check(!engine.Job(job.Id)!.Terminal, $"vanished ZIP cannot shrink the race to success (mesh={mesh})");
+            source.Files["part2.zip"] = Enumerable.Repeat((byte)7, 32).ToArray();
+            await Until(() => destination.Files.ContainsKey("part2.zip"), engine, job.Id);
+            if (withDiz)
+            {
+                await Task.Delay(5500);
+                check(!engine.Job(job.Id)!.Terminal && !destination.Files.ContainsKey("file_id.diz"),
+                    $"skipped DIZ supplies the count even after the quiet window (mesh={mesh})");
+            }
+            source.Files["part3.zip"] = new byte[128];
+            await Until(() => engine.Job(job.Id)!.Terminal, engine, job.Id);
+            check(engine.Job(job.Id)!.State == JobState.Succeeded && destination.Files.ContainsKey("part3.zip") &&
+                destination.Files["part2.zip"].SequenceEqual(source.Files["part2.zip"]),
+                $"same-size ZIP reupload retried with all three parts covered (mesh={mesh}, DIZ={withDiz})");
+        }
+        finally
+        {
+            if (engine.Job(job.Id) is { Terminal: false }) engine.CancelJob(job.Id);
+            await Until(() => engine.Job(job.Id)!.Terminal, engine, job.Id);
+        }
+    }
+
 
     private static async Task StatusDirectory(Action<bool, string> check, bool mesh)
     {

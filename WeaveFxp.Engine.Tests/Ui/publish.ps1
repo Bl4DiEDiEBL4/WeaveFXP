@@ -17,7 +17,8 @@ function Fixture([string]$Name) {
     }
     Copy-Item -LiteralPath (Join-Path $Repository 'publish.ps1') -Destination $folder
     Copy-Item -LiteralPath (Join-Path $Repository 'publish.bat') -Destination $folder
-    [IO.File]::WriteAllText((Join-Path $folder 'WeaveFxp.Web\WeaveFxp.Web.csproj'), '<Project><PropertyGroup><Version>9.8.7</Version></PropertyGroup></Project>')
+    [IO.File]::WriteAllText((Join-Path $folder 'WeaveFxp.Web\WeaveFxp.Web.csproj'), '<Project />')
+    [IO.File]::WriteAllText((Join-Path $folder 'Directory.Build.props'), '<Project><PropertyGroup><Version>9.8.7-preview.2</Version></PropertyGroup></Project>')
     foreach ($file in @('Release\notes.txt','Release\win-x64\WeaveFXP.exe',
         'Release\linux-x64\WeaveFXP','Release\win-x64\data\keep.bin','Release\linux-x64\data\keep.bin','Release\data\seed.bin')) {
         [IO.File]::WriteAllText((Join-Path $folder $file), 'original')
@@ -58,7 +59,7 @@ try {
     if ($result.Code -ne 0) { throw $result.Output }
     Check ($result.Code -eq 0) 'batch accepts multiple runtimes and an unrelated running preview'
     foreach ($rid in @('win-x64','linux-x64','linux-arm64')) {
-        $archive=[IO.Compression.ZipFile]::OpenRead((Join-Path $success "Release\zips\WeaveFXP-v9.8.7-$rid.zip"))
+        $archive=[IO.Compression.ZipFile]::OpenRead((Join-Path $success "Release\zips\WeaveFXP-v9.8.7-preview.2-$rid.zip"))
         try {
             $names=@($archive.Entries | Select-Object -ExpandProperty FullName)
             $binary=if($rid -eq 'win-x64'){'WeaveFXP.exe'}else{'WeaveFXP'}
@@ -77,6 +78,12 @@ try {
         Check ($result.Code -ne 0 -and (Snapshot $folder) -eq $before) "$mode failure preserves all existing binaries and data"
     }
     $env:WEAVE_PUBLISH_TEST_FAIL=''
+    $badVersion=Fixture 'invalid-version'
+    [IO.File]::WriteAllText((Join-Path $badVersion 'Directory.Build.props'), '<Project><PropertyGroup><Version>../escape</Version></PropertyGroup></Project>')
+    $before=Snapshot $badVersion
+    $result=Invoke-Publisher $badVersion @('win-x64')
+    if ($result.Code -eq 0) { throw $result.Output }
+    Check ($result.Code -ne 0 -and ($result.Output -replace '\s', '') -match 'Invalidversion' -and (Snapshot $badVersion) -eq $before) 'invalid version is rejected without changing release files'
     $invalid=Fixture 'invalid'
     $before=Snapshot $invalid
     $result=Invoke-Publisher $invalid @('../escape')
@@ -99,7 +106,8 @@ try {
     $active=Start-Process -FilePath $exe -ArgumentList '--no-browser' -WindowStyle Hidden -PassThru
     try {
         $result=Invoke-Publisher $running @('win-x64')
-        if ($result.Output -notmatch 'The target is running\s*:') { throw $result.Output }
+        # Windows PowerShell may wrap error text inside a word on narrow hosts.
+        if (($result.Output -replace '\s', '') -notmatch 'Thetargetisrunning:') { throw $result.Output }
         Check ($result.Code -ne 0) 'only the exact running destination blocks publishing'
         Check (!$active.HasExited) 'publisher never stops the running destination'
     } finally { Stop-Process -Id $active.Id -ErrorAction SilentlyContinue; $active=$null }

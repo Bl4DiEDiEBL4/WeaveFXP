@@ -16,13 +16,25 @@
         <section class="doc-hero">
             <div>
                 <span class="doc-kicker">Current build</span>
-                <h2>v1.0.4</h2>
-                <p>Race fixes and improvements.</p>
+                <h2>v@(Engine.Version)</h2>
+                <p>ZIP race completion and clearer progress.</p>
             </div>
         </section>
 
         <section class="timeline">
             <article class="timeline-item current">
+                <div class="timeline-version">v1.0.5</div>
+                <div class="timeline-date">December 29, 2026</div>
+                <ul>
+                    <li>Use ZIP counts from file_id.diz to wait for all expected parts, even when the DIZ itself is skipped.</li>
+                    <li>Keep missing ZIP parts in the race inventory so disappearing files cannot cause premature completion.</li>
+                    <li>Recheck completed SFV releases without requiring a server completion folder; status folders no longer decide race completion.</li>
+                    <li>Show race file counts on the first line and transferred data and speed on the second line.</li>
+                    <li>Made the Race Actions dialog more compact, with aligned site controls and no horizontal scrolling.</li>
+                </ul>
+            </article>
+
+            <article class="timeline-item">
                 <div class="timeline-version">v1.0.4</div>
                 <div class="timeline-date">November 17, 2026</div>
                 <ul>
@@ -99,7 +111,7 @@
 
             <article class="timeline-item">
                 <div class="timeline-version">v1.0.1</div>
-                <div class="timeline-date">August 2026</div>
+                <div class="timeline-date">August 24, 2026</div>
                 <ul>
                     <li>Reworked the race engine around warm, shared FTP connection pools with parallel source discovery and transfer workers.</li>
                     <li>Reduced hot-path persistence, UI notifications and protocol logging so long-running daemons do not slow down as job history grows.</li>
@@ -120,7 +132,7 @@
 
             <article class="timeline-item">
                 <div class="timeline-version">v1.0.0</div>
-                <div class="timeline-date">August 2026</div>
+                <div class="timeline-date">August 20, 2026</div>
                 <ul>
                     <li>Converted the client to C#/.NET 8 with Razor/Blazor Server UI.</li>
                     <li>Added dark desktop shell, sidebar navigation, tabbed Settings and tabbed Site Manager.</li>

@@ -61,6 +61,7 @@
                     }
                     @foreach (var race in FilteredGroups.Take(200))
                     {
+                        var progress = ProgressText(race);
                         <tr id="race-@race.Primary.Id" class="race-row @(IsOpen(race) ? "open" : "")" @onclick="() => ToggleLog(race)">
                             <td class="mono col-time">@Local(RaceCreatedAt(race))</td>
                             <td class="col-state">
@@ -82,7 +83,13 @@
                                             <span class="job-bar-fill @(RaceTotalFiles(race) <= 0 ? "indet" : "")"
                                                   style="width:@RacePercent(race)%"></span>
                                         </span>
-                                        <span class="job-prog-text">@ProgressText(race)</span>
+                                        <span class="job-prog-text">
+                                            <span class="race-progress-line">@progress.Files</span>
+                                            @if (!string.IsNullOrEmpty(progress.Data))
+                                            {
+                                                <span class="race-progress-line">@progress.Data</span>
+                                            }
+                                        </span>
                                     </span>
                                 }
                                 else if (HasRaceProgress(race))
@@ -91,7 +98,13 @@
                                         <span class="job-bar">
                                             <span class="job-bar-fill" style="width:@RacePercent(race)%"></span>
                                         </span>
-                                        <span class="job-prog-text">@ProgressText(race)</span>
+                                        <span class="job-prog-text">
+                                            <span class="race-progress-line">@progress.Files</span>
+                                            @if (!string.IsNullOrEmpty(progress.Data))
+                                            {
+                                                <span class="race-progress-line">@progress.Data</span>
+                                            }
+                                        </span>
                                     </span>
                                 }
                                 else
@@ -738,7 +751,7 @@
         return $"{v.ToString(v >= 100 ? "0" : "0.0")} {units[u]}";
     }
 
-    private static string ProgressText(RaceGroup race)
+    private static (string Files, string Data) ProgressText(RaceGroup race)
     {
         var covered = RaceCoveredFiles(race);
         var total = RaceTotalFiles(race);
@@ -748,11 +761,11 @@
         var racedFiles = $" · {raced} {(raced == 1 ? "file" : "files")} raced";
         var totalBytes = race.Jobs.Max(j => j.BytesTotal);
         var bytes = totalBytes > 0
-            ? $" · {HumanSize(racedBytes)} raced of {HumanSize(totalBytes)}"
-            : racedBytes > 0 ? $" · {HumanSize(racedBytes)} raced" : "";
+            ? $"{HumanSize(racedBytes)} raced of {HumanSize(totalBytes)}"
+            : racedBytes > 0 ? $"{HumanSize(racedBytes)} raced" : "";
         var raceSpeed = race.Jobs.Sum(j => j.SpeedBps);
-        var speed = raceSpeed > 0 ? $" · {Speed(raceSpeed)}" : "";
-        return $"{count}{racedFiles}{bytes}{speed}";
+        var speed = raceSpeed > 0 ? $"{(bytes.Length > 0 ? " · " : "")}{Speed(raceSpeed)}" : "";
+        return ($"{count}{racedFiles}", $"{bytes}{speed}");
     }
 
     private static int RacePercent(RaceGroup race)

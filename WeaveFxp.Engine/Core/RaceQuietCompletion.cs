@@ -1,6 +1,6 @@
 namespace WeaveFxp.Engine.Core;
 
-// Without an SFV/marker, require several seconds of unchanged, fully covered
+// Without a usable manifest, require several seconds of unchanged, fully covered
 // listings. Any failed/stale snapshot or new evidence restarts that window.
 internal sealed class RaceQuietCompletion
 {

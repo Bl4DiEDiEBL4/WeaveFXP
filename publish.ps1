@@ -68,9 +68,11 @@ try {
     $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
     $rids = @($Runtime | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique)
     if (!$rids.Count) { throw 'Specify at least one supported runtime.' }
-    [xml]$projectXml = Get-Content -LiteralPath $project -Raw
-    $version = $projectXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
-    if ([string]::IsNullOrWhiteSpace($version)) { throw 'The project version is missing.' }
+    [xml]$versionXml = Get-Content -LiteralPath (Join-Path $root 'Directory.Build.props') -Raw
+    $version = $versionXml.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+    if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$') {
+        throw 'Invalid version in Directory.Build.props.'
+    }
     foreach ($rid in $rids) {
         $name = if ($rid -eq 'win-x64') { 'WeaveFXP.exe' } else { 'WeaveFXP' }
         $target = Join-Path (Join-Path $releaseRoot $rid) $name
